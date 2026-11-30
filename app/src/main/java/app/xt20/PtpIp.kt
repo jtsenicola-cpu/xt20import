@@ -40,16 +40,31 @@ class PtpIp : Closeable {
     }
 
     fun connect(host: String = "192.168.0.1") {
+        val errs = StringBuilder()
+        for (withVer in listOf(true, false)) {
+            try { handshake(host, withVer); return }
+            catch (e: Exception) { errs.append("[version=$withVer] ${e.message}  "); close(); Thread.sleep(1000) }
+        }
+        error(errs.toString())
+    }
+
+    private fun handshake(host: String, withVer: Boolean) {
         cmd = sock(host, 55740)
         val guid = ByteArray(16) { (it * 7 + 3).toByte() }  // fixed so the camera sees the same "device" each time
         val name = "XT20 Import".toByteArray(Charsets.UTF_16LE) + byteArrayOf(0, 0)
-        val ver = ByteBuffer.allocate(4).order(LITTLE_ENDIAN).putInt(0x00010000).array()
-        send(cmd, 1, guid + name + ver)                       // Init Command Request
+        var payload = guid + name
+        if (withVer) payload += ByteBuffer.allocate(4).order(LITTLE_ENDIAN).putInt(0x00010000).array()
+        send(cmd, 1, payload)                                 // Init Command Request
         val (t, body) = recv(cmd)
-        check(t == 2) { "Camera refused connection (packet type $t)" }
+        if (t == 5) {
+            val r = if (body.size >= 4) ByteBuffer.wrap(body).order(LITTLE_ENDIAN).int else -1
+            error("camera sent Init Fail, reason code $r")
+        }
+        check(t == 2) { "unexpected packet type $t" }
         evt = sock(host, 55741)
         send(evt, 3, body.copyOfRange(0, 4))                  // Init Event Request (connection number)
-        check(recv(evt).first == 4) { "Event channel refused" }
+        val et = recv(evt).first
+        check(et == 4) { "event channel refused (packet type $et)" }
         tx = 0
         op(0x1002, 1)                                         // OpenSession
     }
