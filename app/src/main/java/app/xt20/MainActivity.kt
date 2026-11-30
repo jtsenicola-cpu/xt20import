@@ -3,6 +3,7 @@ package app.xt20
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.BitmapFactory
+import java.net.Inet4Address
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -38,14 +39,17 @@ class MainActivity : ComponentActivity() {
 }
 
 /** Android may route traffic over mobile data; force it onto the camera's Wi-Fi. */
-suspend fun bindWifi(ctx: Context) {
+suspend fun bindWifi(ctx: Context): String? {
     val cm = ctx.getSystemService(ConnectivityManager::class.java)
     val d = CompletableDeferred<Network>()
     val req = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
     cm.requestNetwork(req, object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { d.complete(network) }
     })
-    cm.bindProcessToNetwork(withTimeout(8000) { d.await() })
+    val n = withTimeout(8000) { d.await() }
+    cm.bindProcessToNetwork(n)
+    return cm.getLinkProperties(n)?.routes
+        ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }?.gateway?.hostAddress
 }
 
 fun save(ctx: Context, name: String, data: ByteArray) {
@@ -75,15 +79,17 @@ fun App() {
 
     fun connect() { scope.launch {
         busy = true; status = "Connecting…"
+        var host = "192.168.0.1"
         try {
             val list = withContext(Dispatchers.IO) {
-                cam?.close(); bindWifi(ctx)
-                val c = PtpIp(); c.connect(); cam = c
+                cam?.close(); host = bindWifi(ctx) ?: host
+                status = "Connecting to $host…"
+                val c = PtpIp(); c.connect(host); cam = c
                 c.list().sortedByDescending { it.date }
             }
             photos = list; sel = newOnes()
             status = "${photos.size} photos on card, ${sel.size} not imported yet"
-        } catch (e: Throwable) { Log.e("XT20", "connect", e); status = "Failed: ${e.message ?: e}" }
+        } catch (e: Throwable) { Log.e("XT20", "connect", e); status = "Failed ($host): ${e.message ?: e}" }
         busy = false
     } }
 
